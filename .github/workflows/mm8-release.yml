@@ -1,0 +1,299 @@
+name: MM8 release
+
+# Builds this branch and packages it under its own name. release.env says whether to publish the packages as a release.
+on:
+  push:
+    branches:
+      - mm8-release
+
+permissions:
+  contents: read
+
+# Concurrency is set per job: a second push cancels the builds, never a publish half-way.
+env:
+  XCODE_VERSION: '26.0.1'
+  DMGBUILD_VERSION: '2.0.0'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  config:
+    name: Read release.env
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.env.outputs.tag }}
+      publish: ${{ steps.env.outputs.publish }}
+    steps:
+      - name: Check out this branch
+        uses: actions/checkout@v7.0.1
+
+      - name: Read release.env
+        id: env
+        run: |
+          tag="$(sed -n 's/^RELEASE_TAG=//p' release.env)"
+          publish="$(sed -n 's/^PUBLISH=//p' release.env)"
+          echo "RELEASE_TAG=$tag PUBLISH=$publish"
+          [ -n "$tag" ] && { [ "$publish" = yes ] || [ "$publish" = no ]; }
+          printf 'tag=%s\npublish=%s\n' "$tag" "$publish" >>"$GITHUB_OUTPUT"
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2025
+    timeout-minutes: 120
+    concurrency:
+      group: mm8-release-windows
+      cancel-in-progress: true
+    steps:
+      - name: Check out this branch
+        uses: actions/checkout@v7.0.1
+
+      - name: Check out submodules
+        run: |
+          git submodule update --init --recursive --depth 1 --jobs 8
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x86_64
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOE_DISTRIBUTION_BUILD=ON
+
+      - name: Build
+        working-directory: build
+        run: |
+          ninja OpenEnroth
+
+      - name: Run unit tests
+        working-directory: build
+        run: |
+          ninja Run_UnitTest
+
+      - name: Package
+        run: |
+          (cd build && ninja OpenEnroth_Package)
+          packaging/package-windows.sh . OpenEnroth-MM8_nightly_Windows_x86_64.zip
+
+      - name: Unpack
+        id: unpack
+        run: |
+          mkdir unpacked
+          (cd unpacked && cmake -E tar xf ../OpenEnroth-MM8_nightly_Windows_x86_64.zip)
+
+      - name: Scan the unpacked package
+        run: |
+          python packaging/scan-package.py unpacked
+
+      - name: Start the unpacked package
+        if: "!cancelled() && steps.unpack.outcome == 'success'"
+        working-directory: unpacked
+        run: |
+          here="$(cygpath -m "$PWD")"
+          ../packaging/start-check.sh ../logs "$here" "$here" ./OpenEnroth.exe
+
+      - name: Print size and SHA-256
+        run: |
+          wc -c OpenEnroth-MM8_nightly_Windows_x86_64.zip
+          cmake -E sha256sum OpenEnroth-MM8_nightly_Windows_x86_64.zip
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenEnroth-MM8_nightly_Windows_x86_64
+          path: OpenEnroth-MM8_nightly_Windows_x86_64.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-26
+    timeout-minutes: 120
+    concurrency:
+      group: mm8-release-macos
+      cancel-in-progress: true
+    steps:
+      - name: Set up Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: ${{env.XCODE_VERSION}}
+
+      - name: Check out this branch
+        uses: actions/checkout@v7.0.1
+
+      - name: Check out submodules
+        run: |
+          git submodule update --init --recursive --depth 1 --jobs 8
+
+      - name: Install dependencies
+        run: |
+          pipx install "dmgbuild==$DMGBUILD_VERSION"
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOE_DISTRIBUTION_BUILD=ON -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_IGNORE_PREFIX_PATH="/usr/X11R6;/opt/X11;/usr/X11" # Otherwise CMake takes OpenGL from XQuartz.
+
+      - name: Build
+        working-directory: build
+        run: |
+          ninja OpenEnroth
+
+      - name: Run unit tests
+        working-directory: build
+        run: |
+          ninja Run_UnitTest
+
+      - name: Package
+        run: |
+          packaging/package-macos.sh . OpenEnroth-MM8_nightly_macOS_arm64.dmg
+
+      - name: Mount the disk image
+        id: mount
+        run: |
+          mkdir unpacked
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/volume" OpenEnroth-MM8_nightly_macOS_arm64.dmg
+
+      - name: Scan the disk image
+        run: |
+          python3 packaging/scan-package.py volume
+
+      - name: Unpack the app
+        id: unpack
+        if: "!cancelled() && steps.mount.outcome == 'success'"
+        run: |
+          ditto "volume/OpenEnroth MM8.app" "unpacked/OpenEnroth MM8.app"
+          hdiutil detach "$PWD/volume"
+          codesign --verify --deep --strict "unpacked/OpenEnroth MM8.app"
+
+      - name: Check the linked libraries
+        if: "!cancelled() && steps.unpack.outcome == 'success'"
+        run: |
+          packaging/check-macos-libs.sh "unpacked/OpenEnroth MM8.app"
+
+      - name: Start the unpacked package
+        if: "!cancelled() && steps.unpack.outcome == 'success'"
+        working-directory: unpacked
+        run: |
+          export HOME="$RUNNER_TEMP/home" # A fresh home, so the launcher has to create both folders.
+          mkdir -p "$HOME"
+          ../packaging/start-check.sh ../logs "$HOME/Library/Application Support/OpenEnroth MM8" \
+              "$HOME/.openenroth-mm8" "./OpenEnroth MM8.app/Contents/MacOS/openenroth-mm8-launcher"
+
+      - name: Print size and SHA-256
+        run: |
+          wc -c OpenEnroth-MM8_nightly_macOS_arm64.dmg
+          cmake -E sha256sum OpenEnroth-MM8_nightly_macOS_arm64.dmg
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenEnroth-MM8_nightly_macOS_arm64
+          path: OpenEnroth-MM8_nightly_macOS_arm64.dmg
+          if-no-files-found: error
+          retention-days: 3
+
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    concurrency:
+      group: mm8-release-linux
+      cancel-in-progress: true
+    steps:
+      - name: Check out this branch
+        uses: actions/checkout@v7.0.1
+
+      - name: Check out submodules
+        run: |
+          git submodule update --init --recursive --depth 1 --jobs 8
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Build and run unit tests
+        run: |
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean --verbose \
+            --repo=flatpak_repo flatpak_app packaging/flatpak/io.github.jahjajaka.OpenEnrothMM8.yml
+
+      - name: Package
+        id: package
+        run: |
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            flatpak_repo OpenEnroth-MM8_nightly_Linux_x86_64.flatpak io.github.jahjajaka.OpenEnrothMM8 master
+
+      - name: Scan the app directory
+        run: |
+          python3 packaging/scan-package.py flatpak_app
+
+      - name: Start the installed package
+        if: "!cancelled() && steps.package.outcome == 'success'"
+        run: |
+          app=io.github.jahjajaka.OpenEnrothMM8
+          flatpak install --user --noninteractive ./OpenEnroth-MM8_nightly_Linux_x86_64.flatpak
+          user="$HOME/.var/app/$app/data/mm8" # XDG_DATA_HOME of the sandbox.
+          mkdir -p "$user/data/Anims"
+          : > "$user/data/Anims/magicdod.vid" # Gets the launcher past its data check.
+          packaging/start-check.sh logs "$user/data" "$user" flatpak run "$app"
+
+      - name: Print size and SHA-256
+        run: |
+          wc -c OpenEnroth-MM8_nightly_Linux_x86_64.flatpak
+          sha256sum OpenEnroth-MM8_nightly_Linux_x86_64.flatpak
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenEnroth-MM8_nightly_Linux_x86_64
+          path: OpenEnroth-MM8_nightly_Linux_x86_64.flatpak
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish the release
+    needs: [config, windows, macos, linux]
+    if: needs.config.outputs.publish == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    concurrency:
+      group: mm8-release-publish
+      cancel-in-progress: false
+    steps:
+      - name: Check out this branch
+        uses: actions/checkout@v7.0.1
+
+      - name: Download the packages
+        uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.config.outputs.tag }}
+        run: |
+          packaging/publish-release.sh "$TAG" packages
+
+  check:
+    name: Check the published files
+    needs: [config, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out this branch
+        uses: actions/checkout@v7.0.1
+
+      - name: Download and check the release
+        env:
+          TAG: ${{ needs.config.outputs.tag }}
+        run: |
+          packaging/check-release.sh "$TAG"

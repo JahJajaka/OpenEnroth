@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Categories=Game;RolePlaying;
+Name=OpenEnroth MM8
+Comment=Might and Magic VIII on the OpenEnroth engine
+Exec=openenroth-mm8-launcher
+Icon=io.github.jahjajaka.OpenEnrothMM8
+StartupNotify=true
+Terminal=false

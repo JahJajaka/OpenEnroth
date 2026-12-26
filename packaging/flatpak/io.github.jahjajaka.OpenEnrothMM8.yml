@@ -1,0 +1,90 @@
+# Upstream's manifest under our own app id and launcher. It builds the checkout this file is in.
+app-id: io.github.jahjajaka.OpenEnrothMM8
+runtime: org.freedesktop.Platform
+runtime-version: &runtime-version '25.08'
+sdk: org.freedesktop.Sdk
+command: openenroth-mm8-launcher
+
+build-options:
+  no-debuginfo: true # A bundle has no debug extension, so the scanned app directory holds only what ships.
+  build-args:
+    - --share=network
+
+finish-args:
+  # hardware 3D and controller access
+  - --device=all
+  # X11 + XShm access
+  - --share=ipc
+  - --socket=x11
+  # Audio
+  - --socket=pulseaudio
+
+cleanup-commands:
+  - mkdir -p ${FLATPAK_DEST}/lib/ffmpeg
+
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.llvm20
+
+add-extensions:
+  org.freedesktop.Platform.ffmpeg-full:
+    directory: lib/ffmpeg
+    add-ld-path: .
+    version: *runtime-version
+    no-autodownload: false
+    autodelete: false
+
+modules:
+  - name: sdl3
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DSDL_TESTS=OFF
+      - -DSDL_EXAMPLES=OFF
+    sources:
+      - type: archive
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.2.22/SDL3-3.2.22.tar.gz
+        mirror-urls:
+          - https://libsdl.org/release/SDL3-3.2.22.tar.gz
+        sha256: f29d00cbcee273c0a54f3f32f86bf5c595e8823a96b1d92a145aac40571ebfcc
+
+  - name: openenroth
+    buildsystem: cmake-ninja
+    builddir: true
+    build-options:
+      append-path: /usr/lib/sdk/llvm20/bin
+      prepend-ld-library-path: /usr/lib/sdk/llvm20/lib
+      strip: false # A plain strip drops the function names that stack traces need.
+    cleanup:
+      - /bin/OpenEnroth_UnitTest # Installed only for the tests.
+      - /share/cmake
+      - /lib/cmake
+      - /share/man
+      - /share/gch
+      - '*.a'
+      - /include
+    config-opts:
+      - -DOE_BUILD_TOOLS=OFF
+      - -DOE_CHECK_STYLE=OFF
+      - -DOE_CHECK_TIDY=OFF
+      - -DOE_CHECK_LUA_STYLE=OFF
+      - -DOE_USE_PREBUILT_DEPENDENCIES=OFF
+      - -DOE_DISTRIBUTION_BUILD=ON
+      - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - -DCMAKE_LINKER=lld
+    sources:
+      - type: dir
+        path: ../../
+    # flatpak-builder runs post-install, then the unit tests, then cleanup.
+    run-tests: true
+    test-rule: '' # Skips "ninja test", which does not exist.
+    test-commands:
+      - OpenEnroth_UnitTest
+    post-install:
+      - install -Dm755 src/Bin/OpenEnroth/OpenEnroth /app/bin/OpenEnroth
+      - install -Dm755 test/Bin/UnitTest/OpenEnroth_UnitTest /app/bin/OpenEnroth_UnitTest
+      - strip --strip-debug /app/bin/OpenEnroth /app/bin/OpenEnroth_UnitTest # Drops DWARF, keeps function names.
+      - install -Dm755 ../packaging/flatpak/launcher.sh /app/bin/openenroth-mm8-launcher
+      - install -Dm644 -t /app/share/licenses/${FLATPAK_ID} ../LICENSE ../NOTICE
+      - install -Dm644 ../distribution/linux/io.github.openenroth.openenroth.png /app/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png
+      - install -Dm644 ../packaging/flatpak/${FLATPAK_ID}.metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 ../packaging/flatpak/${FLATPAK_ID}.desktop /app/share/applications/${FLATPAK_ID}.desktop
