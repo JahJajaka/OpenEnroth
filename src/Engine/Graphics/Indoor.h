@@ -371,24 +371,27 @@ float GetApproximateIndoorFloorZ(const Vec3f &pos, int *pSectorID, int *pFaceID 
 /**
  * @param target                         Vec3f of position to check line of sight to
  * @param from                           Vec3f of position to check line of sight from
+ * @param throughInvisible               Whether invisible faces let the line pass, as they do a mouse click.
  *
  * @return                              True if line of sight clear to target
  */
-bool Check_LineOfSight(const Vec3f &target, const Vec3f &from);
+bool Check_LineOfSight(const Vec3f &target, const Vec3f &from, bool throughInvisible = false);
 
 
 /**
  * @param target                         Vec3f of position to check line of sight to
  * @param from                           Vec3f of position to check line of sight from
+ * @param throughInvisible               Whether invisible faces let the line pass.
  *
  * @return                              True if line of sight obscurred by level geometery
  */
-bool Check_LOS_Obscurred_Indoors(const Vec3f &target, const Vec3f &from);
+bool Check_LOS_Obscurred_Indoors(const Vec3f &target, const Vec3f &from, bool throughInvisible);
 
 /**
  * @param target                         Vec3f of position to check line of sight to
  * @param from                           Vec3f of position to check line of sight from
+ * @param throughInvisible               Whether invisible faces let the line pass.
  *
  * @return                              True if line of sight obscurred by outdoor models
  */
-bool Check_LOS_Obscurred_Outdoors_Bmodels(const Vec3f &target, const Vec3f &from);
+bool Check_LOS_Obscurred_Outdoors_Bmodels(const Vec3f &target, const Vec3f &from, bool throughInvisible);
